@@ -1,0 +1,108 @@
+name: Download SAM bids
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 5 * * *'
+      timezone: 'America/New_York'
+permissions:
+  contents: write
+concurrency:
+  group: sam-download
+  cancel-in-progress: false
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download official CSV
+        run: |
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 900 \
+            'https://sam.gov/api/prod/fileextractservices/v1/api/download/Contract%20Opportunities/datagov/ContractOpportunitiesFullCSV.csv' \
+            --output /tmp/sam.csv
+      - name: Filter and validate
+        run: |
+          python - <<'PY'
+          import csv, json, hashlib, sys
+          from pathlib import Path
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+          csv.field_size_limit(sys.maxsize)
+          today = datetime.now(ZoneInfo('America/New_York'))
+          cutoff = (today.date()-timedelta(days=7)).isoformat()
+          snapshot = Path('snapshot.json')
+          previous = json.loads(snapshot.read_text()) if snapshot.exists() else {}
+          old = previous.get('hashes', {})
+          fields = ['NoticeId','Sol#','Title','Department/Ind.Agency','Office','PostedDate','Type','BaseType','SetASideCode','ResponseDeadLine','NaicsCode','ClassificationCode','PopCity','PopState','PopZip','PopCountry','Active','Link','Description']
+          hashes, selected = {}, []
+          count, newest, changed = 0, '', 0
+          sample = Path('/tmp/sam.csv').open('rb').read(65536)
+          try:
+              sample.decode('utf-8-sig')
+              encoding = 'utf-8-sig'
+          except UnicodeDecodeError:
+              encoding = 'cp1252'
+          with open('/tmp/sam.csv', encoding=encoding, errors='replace', newline='') as f:
+              reader = csv.DictReader(f, strict=True)
+              if not set(fields).issubset(reader.fieldnames or []):
+                  raise SystemExit('Unexpected CSV schema or invalid response')
+              for row in reader:
+                  count += 1
+                  if None in row or any(row.get(k) is None for k in fields):
+                      raise SystemExit('Malformed or truncated CSV record')
+                  posted = row['PostedDate']
+                  newest = max(newest, posted)
+                  code = row['SetASideCode'].strip()
+                  if code.startswith('['):
+                      codes = json.loads(code)
+                  else:
+                      codes = [code]
+                  types = {'Solicitation','Combined Synopsis/Solicitation'}
+                  if not set(codes).intersection({'SBA','SBP'}):
+                      continue
+                  if row['Type'] not in types and not (row['Type']=='Modification/Amendment/Cancel' and row['BaseType'] in types):
+                      continue
+                  item = {k:row[k] for k in fields}
+                  key = row['NoticeId'] or row['Sol#']
+                  if not key:
+                      continue
+                  digest = hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
+                  hashes[key] = digest
+                  is_changed = bool(old) and old.get(key) != digest
+                  changed += int(is_changed)
+                  if posted[:10] >= cutoff or is_changed:
+                      selected.append(item)
+          if count < 1000 or not newest:
+              raise SystemExit('Unexpectedly small or empty export')
+          stale = newest[:10] < (today.date()-timedelta(days=3)).isoformat() or newest < previous.get('latest_posted','')
+          with open('latest-bids.csv','w',encoding='utf-8',newline='') as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(selected)
+          Path('status.json').write_text(json.dumps({
+              'checked_at':today.isoformat(),
+              'latest_posted':newest,
+              'source_rows':count,
+              'matching_snapshot_notices':len(hashes),
+              'exported_rows':len(selected),
+              'changed_notices':changed,
+              'comparison_available':bool(old),
+              'seven_day_cutoff':cutoff,
+              'stale_or_regressed':stale,
+              'missing_previous_notices':len(set(old)-set(hashes))
+          },indent=2)+'\n')
+          if not stale:
+              snapshot.write_text(json.dumps({
+                  'latest_posted':newest,
+                  'hashes':hashes
+              },sort_keys=True))
+          elif not snapshot.exists():
+              snapshot.write_text('{}')
+          PY
+      - name: Publish filtered data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add latest-bids.csv status.json snapshot.json
+          git commit -m 'Refresh public SAM data' || exit 0
+          git push
