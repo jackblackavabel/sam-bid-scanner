@@ -1,12 +1,12 @@
 {
-  "checked_at": "2026-12-30T05:57:19.669967-05:00",
-  "latest_posted": "2026-12-29 22:55:38",
-  "source_rows": 72709,
-  "matching_snapshot_notices": 16545,
-  "exported_rows": 704,
-  "changed_notices": 238,
+  "checked_at": "2026-12-31T05:58:31.654614-05:00",
+  "latest_posted": "2026-12-30 22:46:16",
+  "source_rows": 71781,
+  "matching_snapshot_notices": 16472,
+  "exported_rows": 900,
+  "changed_notices": 398,
   "comparison_available": true,
-  "seven_day_cutoff": "2026-12-23",
+  "seven_day_cutoff": "2026-12-24",
   "stale_or_regressed": false,
-  "missing_previous_notices": 141
+  "missing_previous_notices": 471
 }
